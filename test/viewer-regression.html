@@ -45,6 +45,24 @@ document.getElementById('run').onclick=async event=>{
    doc.getElementById('fitPlans').click();v.camera.updateMatrixWorld(true);
    for(const mesh of plans.children){mesh.updateMatrixWorld(true);const {width:w,height:h}=mesh.geometry.parameters;
     for(const[x,y]of[[0,0],[w,0],[w,h],[0,h]]){const p=new T.Vector3(x,y,0).applyMatrix4(mesh.matrixWorld).project(v.camera);assert(Math.abs(p.x)<=1.001&&Math.abs(p.y)<=1.001,'Fit plans clipped an image');}}
+   const modelBounds=new T.Box3().setFromObject(root);
+   if(model==='renov'){frame.style.width='360px';await pause(100);}
+   for(const kind of ['iso','plan']){
+    v.setView(kind);
+    v.camera.zoom=2;v.camera.updateProjectionMatrix();
+    const offset=new T.Vector3(5,3,7);v.camera.position.add(offset);v.controls.target.add(offset);v.controls.update();
+    const rotated=v.camera.position.clone().sub(v.controls.target).applyAxisAngle(new T.Vector3(0,1,0),.37);
+    v.camera.position.copy(v.controls.target).add(rotated);v.controls.update();
+    const direction=v.camera.position.clone().sub(v.controls.target).normalize();
+    doc.getElementById('fit').click();v.camera.updateMatrixWorld(true);
+    assert(v.camera.position.clone().sub(v.controls.target).normalize().distanceTo(direction)<1e-6,'Fit changed viewing direction');
+    assert(v.controls.target.distanceTo(modelBounds.getCenter(new T.Vector3()))<1e-6,'Fit did not centre model');
+    for(const x of [modelBounds.min.x,modelBounds.max.x])for(const y of [modelBounds.min.y,modelBounds.max.y])for(const z of [modelBounds.min.z,modelBounds.max.z]){
+     const p=new T.Vector3(x,y,z).project(v.camera);
+     assert(Math.abs(p.x)<=1.001&&Math.abs(p.y)<=1.001&&Math.abs(p.z)<=1.001,'Fit clipped model in '+kind);
+    }
+   }
+   if(model==='renov'){frame.style.width='1280px';await pause(100);}
    const first=plans.children[0],image=data.images.find(i=>i.scopeId===first.userData.scopeId),scope=data.scopes.find(s=>s.id===image.scopeId);
    const imageBox=[...doc.querySelectorAll('#images label')].find(l=>l.textContent.trim()===image.name).querySelector('input');
    const scopeBox=[...doc.querySelectorAll('#scopes label')].find(l=>l.textContent.trim()===scope.name).querySelector('input');
@@ -53,6 +71,21 @@ document.getElementById('run').onclick=async event=>{
    const scoped=meshes.find(m=>m.userData.ScopeID===image.scopeId);
    if(scoped){const typeBox=[...doc.querySelectorAll('#types label')].find(l=>l.textContent.trim().startsWith(scoped.userData.ObjectType+' (')).querySelector('input');
     check(scopeBox,false,win);check(typeBox,false,win);check(typeBox,true,win);assert(!scoped.visible,'Type toggle overrode hidden scope');check(scopeBox,true,win);assert(scoped.visible,'Combined filters did not restore object');}
+   if(scoped){
+    check(scopeBox,false,win);doc.getElementById('selectAllScopes').click();
+    assert(scopeBox.checked&&scoped.visible&&doc.getElementById('selectAllScopes').textContent==='Unselect all','Select all scopes did not restore scope visibility');
+    doc.getElementById('selectAllScopes').click();
+    assert(!scopeBox.checked&&!scoped.visible&&doc.getElementById('selectAllScopes').textContent==='Select all','Unselect all scopes did not hide scopes');
+    doc.getElementById('selectAllScopes').click();
+    assert(scopeBox.checked&&scoped.visible,'Select all scopes did not restore hidden scopes');
+    const typeBox=[...doc.querySelectorAll('#types label')].find(l=>l.textContent.trim().startsWith(scoped.userData.ObjectType+' (')).querySelector('input');
+    check(typeBox,false,win);doc.getElementById('selectAllTypes').click();
+    assert(typeBox.checked&&scoped.visible&&doc.getElementById('selectAllTypes').textContent==='Unselect all','Select all element types did not restore type visibility');
+    doc.getElementById('selectAllTypes').click();
+    assert(!typeBox.checked&&!scoped.visible&&doc.getElementById('selectAllTypes').textContent==='Select all','Unselect all element types did not hide types');
+    doc.getElementById('selectAllTypes').click();
+    assert(typeBox.checked&&scoped.visible,'Select all element types did not restore hidden types');
+   }
    check(imageBox,false,win);doc.getElementById('showAll').click();assert(!first.visible&&!imageBox.checked,'Show all changed individual image choice');check(imageBox,true,win);
    const origin=first.matrix.elements.slice(12,15);doc.querySelector(`[aria-label="Bring ${image.name} to front"]`).click();
    assert(first.renderOrder===Math.max(...plans.children.map(m=>m.renderOrder)),'Bring to front order');assert(first.matrix.elements.slice(12,15).every((x,i)=>x===origin[i]),'Layer order moved image');
@@ -64,12 +97,53 @@ document.getElementById('run').onclick=async event=>{
    const orbitEnabled=v.controls.enabled;v.controls.enabled=false;
    try{canvas.dispatchEvent(new win.PointerEvent('pointerdown',point));canvas.dispatchEvent(new win.PointerEvent('pointerup',point));}finally{v.controls.enabled=orbitEnabled;}
    const selected=meshes.filter(m=>m.material!==m.userData.material);assert(selected.length===1,'Native picking did not select one object');
-   const selectedMesh=selected[0];check(section,true,win);assert(selectedMesh.material.clippingPlanes?.[0]===v.sectionPlane,'Selected element did not retain section clipping');check(section,false,win);
+   const selectedMesh=selected[0];
+   canvas.dispatchEvent(new win.MouseEvent('contextmenu',point));
+   const pivotItem=[...doc.querySelectorAll('#menu div')].find(item=>item.textContent==='Set centre of rotation');
+   assert(pivotItem,'Missing rotation centre menu item');
+   const oldOffset=v.camera.position.clone().sub(v.controls.target);
+   pivotItem.click();v.camera.updateMatrixWorld(true);
+   assert(v.camera.position.clone().sub(v.controls.target).distanceTo(oldOffset)<1e-6,'Setting pivot changed view direction or distance');
+   assert(new T.Box3().setFromObject(selectedMesh).expandByScalar(1e-5).containsPoint(v.controls.target),'Pivot is not on selected element');
+   const projectedPivot=v.controls.target.clone().project(v.camera);
+   assert(Math.abs(projectedPivot.x)<1e-6&&Math.abs(projectedPivot.y)<1e-6,'Pivot is not centred');
+   v.setView('iso');v.camera.updateMatrixWorld(true);
+   const centreRay=new T.Raycaster();centreRay.setFromCamera({x:0,y:0},v.camera);
+   const centreHits=centreRay.intersectObject(root,true).filter(h=>h.object.visible);
+   assert(centreHits.length,'No model at centre for pan test');
+   v.controls.target.addScaledVector(centreRay.ray.direction,10);
+   const beforePanPosition=v.camera.position.clone();
+   v.controls.enabled=false;
+   try{
+    canvas.dispatchEvent(new win.PointerEvent('pointerdown',{clientX:rect.left+500,clientY:rect.top+350,button:2,bubbles:true}));
+    canvas.dispatchEvent(new win.MouseEvent('contextmenu',{clientX:rect.left+500,clientY:rect.top+350,button:2,bubbles:true}));
+    assert(doc.getElementById('menu').style.display==='none','Context menu opened before pan completed');
+    canvas.dispatchEvent(new win.PointerEvent('pointerup',{clientX:rect.left+510,clientY:rect.top+350,button:2,bubbles:true}));
+   }finally{v.controls.enabled=orbitEnabled;}
+   assert(doc.getElementById('menu').style.display==='none','Context menu opened after pan');
+   assert(centreHits.some(h=>h.point.distanceTo(v.controls.target)<1e-5),'Pan did not re-anchor to centre geometry');
+   assert(v.camera.position.distanceTo(beforePanPosition)<1e-6,'Pan re-anchoring moved camera');
+   const far=new T.Vector3(10000,0,-10000);v.camera.position.add(far);v.controls.target.add(far);v.controls.update();
+   const emptyTarget=v.controls.target.clone();
+   v.controls.enabled=false;
+   try{
+    canvas.dispatchEvent(new win.PointerEvent('pointerdown',{clientX:rect.left+500,clientY:rect.top+350,button:2,bubbles:true}));
+    canvas.dispatchEvent(new win.PointerEvent('pointerup',{clientX:rect.left+510,clientY:rect.top+350,button:2,bubbles:true}));
+   }finally{v.controls.enabled=orbitEnabled;}
+   assert(v.controls.target.distanceTo(emptyTarget)<1e-6,'Pan over empty space changed target');
+   v.setView('iso');
+   check(section,true,win);assert(selectedMesh.material.clippingPlanes?.[0]===v.sectionPlane,'Selected element did not retain section clipping');check(section,false,win);
    check(doc.getElementById('isolate'),true,win);assert(meshes.some(m=>m!==selectedMesh&&m.material.transparent&&!m.material.depthWrite),'Grey-out failed');
    check(doc.getElementById('isolate'),false,win);doc.getElementById('hide').click();assert(!selectedMesh.visible,'Hide selected failed');doc.getElementById('showAll').click();assert(meshes.every(m=>m.visible),'Show all failed');
    assert(meshes.every((m,i)=>m.position.toArray().every((x,j)=>x===originalCoordinates[i][j])),'Geometry position changed');
-   if(model==='model6282')assert(!doc.getElementById('imageWarnings').textContent.includes('e94002a9'),'Upper-level JPG reported as unavailable');
-   results.push({model,passed:true,meshes:meshes.length,images:count,checks:['section axis and position','both section directions','section selection material','section leaves plans intact','sizing modes','origins','depth policy','fit all plan corners','scope and image masks','scope and type masks','bring to front','picking','grey-out','hide/show','unchanged positions']});
+   if(model==='model6282'){
+    const upper=data.images.find(i=>i.file==='e94002a9-32fe-4f81-9690-c01b467dfb22.jpg');
+    const upperMesh=plans.children.find(mesh=>mesh.userData.scopeId===upper?.scopeId);
+    assert(upperMesh,'Upper-level floor plan was not loaded');
+    assert(upperMesh.matrix.elements.slice(12,15).every((x,i)=>Math.abs(x-upper.origin[i])<1e-8),'Upper-level plan origin changed');
+    assert(!doc.getElementById('imageWarnings').textContent.includes('e94002a9'),'Upper-level JPG reported as unavailable');
+   }
+   results.push({model,passed:true,meshes:meshes.length,images:count,checks:['section axis and position','both section directions','section selection material','section leaves plans intact','sizing modes','origins','depth policy','fit all plan corners','fit model in current view','rotation centre menu','pan re-anchoring','scope and image masks','scope and type masks','bring to front','picking','grey-out','hide/show','unchanged positions']});
    frame.src='about:blank';await pause(50);
   }
   output.textContent=JSON.stringify({passed:true,results},null,2);output.dataset.passed='true';

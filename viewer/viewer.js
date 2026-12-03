@@ -175,6 +175,7 @@ async function loadModel() {
   updateSectionPlane();
   buildTypeList();
   setView('iso');
+  document.getElementById('fit').disabled = bounds.isEmpty();
   setStatus(`${modelName}: ${countMeshes()} elements`);
 }
 
@@ -348,10 +349,45 @@ function setView(kind, fitBounds = bounds) {
 }
 document.querySelectorAll('[data-view]').forEach(b => { b.onclick = () => setView(b.dataset.view); });
 
-function pick(event) {
+function settleControls() {
+  const damping = controls.enableDamping;
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = damping;
+}
+
+document.getElementById('fit').onclick = () => {
+  if (bounds.isEmpty()) return;
+  settleControls();
+  const centre = bounds.getCenter(new THREE.Vector3());
+  const direction = camera.position.clone().sub(controls.target).normalize();
+  const inverseRotation = camera.quaternion.clone().invert();
+  const aspect = innerWidth / innerHeight;
+  let distance = 1, halfHeight = 1;
+  const tanY = Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2));
+  for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
+    const p = new THREE.Vector3(x, y, z).sub(centre).applyQuaternion(inverseRotation);
+    distance = Math.max(distance, p.z + 1.1 * Math.max(Math.abs(p.y) / tanY, Math.abs(p.x) / (tanY * aspect)));
+    halfHeight = Math.max(halfHeight, Math.abs(p.y) * 1.1, Math.abs(p.x) * 1.1 / aspect);
+    distance = Math.max(distance, p.z + 1);
+  }
+  if (camera.isOrthographicCamera) {
+    orthoHalfHeight = halfHeight;
+    resize();
+  }
+  camera.zoom = 1;
+  camera.updateProjectionMatrix();
+  controls.target.copy(centre);
+  camera.position.copy(centre).addScaledVector(direction, distance);
+  controls.update();
+  updateDepthRange();
+};
+
+function hitAt(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
-  const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  const pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
   const raycaster = new THREE.Raycaster();
+  camera.updateMatrixWorld(true);
   raycaster.setFromCamera(pointer, camera);
   const hits = raycaster.intersectObject(modelRoot, true).filter(h => isPickable(h.object)
     && (!sectionEnabled.checked || sectionPlane.distanceToPoint(h.point) >= -1e-7));
@@ -362,8 +398,13 @@ function pick(event) {
   const tied = first && hits.filter(h => Math.abs(h.distance - first.distance) <= epsilon
     && (!solid || (!h.object.material.transparent && h.object.userData.ObjectType !== 'Zone')));
   // The object visible at a coplanar tie should also win the pick.
-  const hit = tied?.reduce((best, h) => depthLayerOf(h.object) > depthLayerOf(best.object) ? h : best, first);
+  return tied?.reduce((best, h) => depthLayerOf(h.object) > depthLayerOf(best.object) ? h : best, first);
+}
+
+function pick(event) {
+  const hit = hitAt(event.clientX, event.clientY);
   setSelected(hit?.object ?? null);
+  return hit;
 }
 
 function isPickable(mesh) {
@@ -481,14 +522,19 @@ function showAll() {
   updateSelectionButtons(); setSelected(null); updateVisibility();
 }
 
-canvas.addEventListener('contextmenu', e => {
-  e.preventDefault();
-  if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) >= 4) return;
-  pick(e);
+function openMenu(e) {
+  const hit = pick(e);
   menu.textContent = '';
   if (selected) {
     const type = selected.userData.ObjectType ?? 'element';
     menuItem(selected.name, null, 'title');
+    menuItem('Set centre of rotation', () => {
+      settleControls();
+      camera.position.add(hit.point.clone().sub(controls.target));
+      controls.target.copy(hit.point);
+      controls.update();
+      updateDepthRange();
+    });
     menuItem('Hide', () => { hiddenMeshes.add(selected); setSelected(null); updateVisibility(); });
     menuItem(`Hide all ${type}`, () => hideType(type));
     menuItem('Isolate (hide everything else)', () => {
@@ -500,14 +546,40 @@ canvas.addEventListener('contextmenu', e => {
   menu.style.left = `${e.clientX}px`;
   menu.style.top = `${e.clientY}px`;
   menu.style.display = 'block';
+}
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (rightDown) pendingMenu = e;
+  else if (!rightDragged || e.button !== 2) openMenu(e);
 });
 window.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) hideMenu(); });
 window.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
 
 let downAt = null;
-canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+let rightDown = false, rightDragged = false, pendingMenu = null;
+canvas.addEventListener('pointerdown', e => {
+  downAt = [e.clientX, e.clientY];
+  if (e.button === 2) { rightDown = true; rightDragged = false; pendingMenu = null; }
+});
 canvas.addEventListener('pointerup', e => {
-  if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 4) pick(e);
+  if (!downAt) return;
+  const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) >= 4;
+  if (!moved && e.button === 0) pick(e);
+  if (e.button === 2) {
+    rightDown = false;
+    rightDragged = moved;
+    if (!moved && pendingMenu) openMenu(pendingMenu);
+    pendingMenu = null;
+  }
+  if (moved && e.button === 2) {
+    settleControls();
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (hit) {
+      controls.target.copy(hit.point);
+      controls.update();
+    }
+  }
 });
 
 document.getElementById('hide').onclick = () => {
